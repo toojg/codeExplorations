@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Photogrammetry Self-Portrait</title>
+  <style>
+    @font-face {
+      font-family: 'Roobert';
+      src: url('../../assets/fonts/Roobert-Regular.woff2') format('woff2'),
+           url('../../assets/fonts/Roobert-Regular.woff') format('woff');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      color: #fff;
+      font-family: 'Roobert', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Navigation */
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    .nav a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 20px;
+      opacity: 0.5;
+      transition: opacity 0.2s;
+    }
+
+    .nav a:hover { opacity: 1; }
+    .nav a.disabled { pointer-events: none; opacity: 0.15; }
+
+    .nav .title {
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.6;
+    }
+
+    /* Experiment box */
+    .box {
+      width: 500px;
+      height: 500px;
+      border: 0.5px solid #fff;
+      position: relative;
+      overflow: hidden;
+      cursor: -webkit-grab;
+      cursor: grab;
+    }
+
+    canvas {
+      display: block;
+      cursor: inherit;
+    }
+  </style>
+</head>
+<body>
+
+  <nav class="nav">
+    <a href="/experiments/magnetic-typography/">&#8592;</a>
+    <span class="title">Photogrammetry Self-Portrait</span>
+    <a href="/experiments/scratch-my-back/">&#8594;</a>
+  </nav>
+
+  <div class="box" id="box"></div>
+
+  <!-- Three.js + loaders via ES modules -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.162.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.162.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ─── Configuration ────────────────────────────────────────────
+    const BOX_SIZE = 500;
+    const ASSET_PATH = '../../assets/photogrammetry/';
+
+    // Idle animation
+    const FLOAT_AMPLITUDE = 0.06;      // Vertical bob distance
+    const FLOAT_SPEED = 0.0004;       // Oscillation speed
+    const DRIFT_SPEED = 0.00008;      // Slow rotation drift
+    const RESUME_EASE = 0.03;         // How quickly idle animation resumes
+
+    // ─── Scene setup ──────────────────────────────────────────────
+    const container = document.getElementById('box');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000000);
+
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+    camera.position.set(0, 0.3, 4);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(BOX_SIZE, BOX_SIZE);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(renderer.domElement);
+
+    // ─── Lighting ─────────────────────────────────────────────────
+    // Soft ambient so vertex colors read clearly everywhere
+    const ambient = new THREE.AmbientLight(0xffffff, 0.8);
+    scene.add(ambient);
+
+    // One directional to give a bit of shape
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
+    dirLight.position.set(2, 3, 4);
+    scene.add(dirLight);
+
+    // ─── Orbit controls ──────────────────────────────────────────
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableZoom = false;
+    controls.enablePan = false;
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.5;
+
+    // ─── State ────────────────────────────────────────────────────
+    let model = null;
+    let modelCenter = new THREE.Vector3(); // store center offset for animation
+    let isInteracting = false;
+    let idleBlend = 1;           // 0 = fully user-controlled, 1 = fully idle
+    let baseRotationY = 0;       // Accumulated idle drift rotation
+    let startTime = performance.now();
+
+    // Track interaction start/stop
+    controls.addEventListener('start', () => {
+      isInteracting = true;
+      container.style.cursor = '-webkit-grabbing';
+      container.style.cursor = 'grabbing';
+    });
+    controls.addEventListener('end', () => {
+      isInteracting = false;
+      container.style.cursor = '-webkit-grab';
+      container.style.cursor = 'grab';
+    });
+
+    // ─── Load model ───────────────────────────────────────────────
+    const loader = new OBJLoader();
+
+    // Pivot group holds the model — we animate this, orbit controls target it
+    const pivot = new THREE.Group();
+    scene.add(pivot);
+
+    loader.load(
+      ASSET_PATH + 'selfportrait_01.obj',
+      (obj) => {
+        // Apply vertex color material
+        obj.traverse((child) => {
+          if (child.isMesh) {
+            child.material = new THREE.MeshBasicMaterial({
+              vertexColors: true
+            });
+          }
+        });
+
+        // Get bounding box in the raw loaded state
+        const bbox = new THREE.Box3().setFromObject(obj);
+        const center = bbox.getCenter(new THREE.Vector3());
+        const size = bbox.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z);
+        const fitScale = 2.5 / maxDim;
+
+        // Offset obj so its center sits at pivot origin
+        obj.position.set(-center.x, -center.y, -center.z);
+
+        // Wrapper for orientation correction (Z-up → Y-up, face camera)
+        const orientGroup = new THREE.Group();
+        orientGroup.rotation.x = -Math.PI / 2;
+        orientGroup.add(obj);
+
+        // Fine-tune facing direction
+        const faceGroup = new THREE.Group();
+        faceGroup.rotation.y = 0.25; // slight rotation to the right
+        faceGroup.add(orientGroup);
+
+        // Scale uniformly
+        faceGroup.scale.setScalar(fitScale);
+
+        pivot.add(faceGroup);
+        model = pivot;
+
+        console.log('Model loaded. Size:', size, 'Scale:', fitScale);
+      },
+      (xhr) => {
+        if (xhr.total) {
+          console.log('Loading: ' + Math.round(xhr.loaded / xhr.total * 100) + '%');
+        }
+      },
+      (err) => { console.error('Error loading OBJ:', err); }
+    );
+
+    // ─── Animation loop ───────────────────────────────────────────
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const t = performance.now();
+      const elapsed = t - startTime;
+
+      // Blend idle animation in/out smoothly
+      if (isInteracting) {
+        idleBlend = Math.max(0, idleBlend - RESUME_EASE);
+      } else {
+        idleBlend = Math.min(1, idleBlend + RESUME_EASE);
+      }
+
+      if (model) {
+        // Floating vertical oscillation
+        const floatY = Math.sin(elapsed * FLOAT_SPEED) * FLOAT_AMPLITUDE;
+        model.position.y = floatY * idleBlend;
+
+        // Gentle rotation drift (accumulates over time, only when idle)
+        if (idleBlend > 0.01) {
+          baseRotationY += DRIFT_SPEED * idleBlend;
+        }
+
+        // When idle, apply drift rotation; blend out during interaction
+        model.rotation.y = baseRotationY * idleBlend;
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

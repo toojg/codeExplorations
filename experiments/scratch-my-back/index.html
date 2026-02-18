@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scratch My Back and I'll Scratch Yours</title>
+  <style>
+    @font-face {
+      font-family: 'Roobert';
+      src: url('../../assets/fonts/Roobert-Regular.woff2') format('woff2'),
+           url('../../assets/fonts/Roobert-Regular.woff') format('woff');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      color: #fff;
+      font-family: 'Roobert', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Navigation */
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    .nav a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 20px;
+      opacity: 0.5;
+      transition: opacity 0.2s;
+    }
+
+    .nav a:hover { opacity: 1; }
+    .nav a.disabled { pointer-events: none; opacity: 0.15; }
+
+    .nav .title {
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.6;
+    }
+
+    /* Experiment box */
+    .box {
+      width: 500px;
+      height: 500px;
+      border: 0.5px solid #fff;
+      position: relative;
+      overflow: hidden;
+      cursor: -webkit-grab;
+      cursor: grab;
+    }
+
+    #back-image {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      cursor: -webkit-grab;
+      cursor: grab;
+    }
+
+    #scratch-canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      cursor: -webkit-grab;
+      cursor: grab;
+    }
+  </style>
+</head>
+<body>
+
+  <nav class="nav">
+    <a href="/experiments/photogrammetry-self-portrait/">&#8592;</a>
+    <span class="title">Scratch My Back and I'll Scratch Yours</span>
+    <a href="/experiments/now-playing/">&#8594;</a>
+  </nav>
+
+  <div class="box" id="box">
+    <img id="back-image" src="../../assets/scratch/back-jon.jpg" alt="">
+    <canvas id="scratch-canvas" width="500" height="500"></canvas>
+  </div>
+
+  <script>
+    // ─── Configuration ────────────────────────────────────────────
+    const FINGER_COUNT = 5;
+    const FINGER_SPACING = 4;          // px between each scratch line
+    const MIN_SEGMENT_LENGTH = 2;      // skip tiny mouse movements
+    const WOBBLE_AMOUNT = 0.5;         // max random offset per point
+    const PERP_SMOOTHING = 0.7;        // how much to blend previous perpendicular direction
+
+    // Per-finger personality — middle fingers press harder, outer ones lighter
+    const FINGERS = [
+      { width: 0.8, opacity: 0.45, wobble: 0.8 },
+      { width: 1.1, opacity: 0.55, wobble: 0.5 },
+      { width: 1.4, opacity: 0.65, wobble: 0.3 },
+      { width: 1.1, opacity: 0.55, wobble: 0.5 },
+      { width: 0.8, opacity: 0.45, wobble: 0.8 },
+    ];
+
+    // ─── Canvas setup ─────────────────────────────────────────────
+    const canvas = document.getElementById('scratch-canvas');
+    const ctx = canvas.getContext('2d');
+
+    // ─── State ────────────────────────────────────────────────────
+    let isScratching = false;
+    let lastPoint = null;
+    let lastPerp = null;
+    let lastFingerPositions = null;
+
+    // ─── Audio (Web Audio API — synthesized scratch sound) ───────
+    let audioCtx = null;
+    let gainNode = null;
+    let crackleInterval = null;
+
+    function initAudio() {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const sr = audioCtx.sampleRate;
+
+      // White noise buffer with irregular amplitude spikes for a gritty texture
+      const len = sr * 2;
+      const buf = audioCtx.createBuffer(1, len, sr);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        // Mostly quiet with random sharp spikes — like nails catching skin
+        const spike = Math.random() < 0.12 ? (Math.random() * 2 - 1) * 1.5 : 0;
+        data[i] = (Math.random() * 2 - 1) * 0.3 + spike;
+      }
+
+      const source = audioCtx.createBufferSource();
+      source.buffer = buf;
+      source.loop = true;
+
+      // High-pass to remove low rumble — scratching is all upper mids / highs
+      const hipass = audioCtx.createBiquadFilter();
+      hipass.type = 'highpass';
+      hipass.frequency.value = 2500;
+      hipass.Q.value = 0.5;
+
+      // Narrow peak around 4-5kHz for that raspy fingernail-on-skin character
+      const peak = audioCtx.createBiquadFilter();
+      peak.type = 'peaking';
+      peak.frequency.value = 4500;
+      peak.Q.value = 2.0;
+      peak.gain.value = 6;
+
+      // Second high-shelf to add brightness / presence
+      const shelf = audioCtx.createBiquadFilter();
+      shelf.type = 'highshelf';
+      shelf.frequency.value = 6000;
+      shelf.gain.value = 3;
+
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = 0;
+
+      source.connect(hipass);
+      hipass.connect(peak);
+      peak.connect(shelf);
+      shelf.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+
+      source.start();
+    }
+
+    function startSound() {
+      if (!audioCtx) initAudio();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      gainNode.gain.cancelScheduledValues(audioCtx.currentTime);
+      gainNode.gain.setTargetAtTime(0.09, audioCtx.currentTime, 0.02);
+
+      // Subtle random volume modulation for a more organic, uneven scratch feel
+      crackleInterval = setInterval(() => {
+        if (!gainNode) return;
+        const v = 0.06 + Math.random() * 0.06;
+        gainNode.gain.setTargetAtTime(v, audioCtx.currentTime, 0.015);
+      }, 60);
+    }
+
+    function stopSound() {
+      if (crackleInterval) { clearInterval(crackleInterval); crackleInterval = null; }
+      if (!gainNode) return;
+      gainNode.gain.cancelScheduledValues(audioCtx.currentTime);
+      gainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.06);
+    }
+
+    // ─── Helpers ──────────────────────────────────────────────────
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top
+      };
+    }
+
+    // ─── Drawing ──────────────────────────────────────────────────
+    function drawScratchSegment(point, perp) {
+      const halfSpan = (FINGER_COUNT - 1) / 2;
+      const newPositions = [];
+
+      for (let i = 0; i < FINGER_COUNT; i++) {
+        const finger = FINGERS[i];
+        const offset = (i - halfSpan) * FINGER_SPACING;
+
+        // Add wobble for irregular, organic feel
+        const wx = (Math.random() - 0.5) * WOBBLE_AMOUNT * 2 * finger.wobble;
+        const wy = (Math.random() - 0.5) * WOBBLE_AMOUNT * 2 * finger.wobble;
+
+        const x = point.x + perp.x * offset + wx;
+        const y = point.y + perp.y * offset + wy;
+        newPositions.push({ x, y });
+
+        // Connect to the previous position for continuous strokes
+        if (lastFingerPositions) {
+          ctx.beginPath();
+          ctx.moveTo(lastFingerPositions[i].x, lastFingerPositions[i].y);
+          ctx.lineTo(x, y);
+          ctx.strokeStyle = `rgba(0, 0, 0, ${finger.opacity})`;
+          ctx.lineWidth = finger.width;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+        }
+      }
+
+      lastFingerPositions = newPositions;
+    }
+
+    // ─── Events ───────────────────────────────────────────────────
+    canvas.addEventListener('mousedown', (e) => {
+      isScratching = true;
+      lastPoint = getPos(e);
+      lastPerp = null;
+      lastFingerPositions = null;
+      canvas.style.cursor = '-webkit-grabbing';
+      canvas.style.cursor = 'grabbing';
+      startSound();
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (!isScratching) return;
+
+      const point = getPos(e);
+      const dx = point.x - lastPoint.x;
+      const dy = point.y - lastPoint.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      if (dist < MIN_SEGMENT_LENGTH) return;
+
+      // Perpendicular to movement direction
+      let px = -dy / dist;
+      let py = dx / dist;
+
+      // Smooth with previous perpendicular to avoid jerky turns
+      if (lastPerp) {
+        px = lastPerp.x * PERP_SMOOTHING + px * (1 - PERP_SMOOTHING);
+        py = lastPerp.y * PERP_SMOOTHING + py * (1 - PERP_SMOOTHING);
+        const len = Math.sqrt(px * px + py * py);
+        px /= len;
+        py /= len;
+      }
+
+      const perp = { x: px, y: py };
+      drawScratchSegment(point, perp);
+
+      lastPoint = point;
+      lastPerp = perp;
+    });
+
+    canvas.addEventListener('mouseup', () => {
+      isScratching = false;
+      lastFingerPositions = null;
+      canvas.style.cursor = 'grab';
+      stopSound();
+    });
+
+    // Handle release outside the canvas
+    window.addEventListener('mouseup', () => {
+      if (isScratching) {
+        isScratching = false;
+        lastFingerPositions = null;
+        canvas.style.cursor = 'grab';
+        stopSound();
+      }
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      if (isScratching) {
+        isScratching = false;
+        lastFingerPositions = null;
+        stopSound();
+      }
+    });
+  </script>
+</body>
+</html>

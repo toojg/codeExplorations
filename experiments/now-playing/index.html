@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Now Playing</title>
+  <style>
+    @font-face {
+      font-family: 'Roobert';
+      src: url('../../assets/fonts/Roobert-Regular.woff2') format('woff2'),
+           url('../../assets/fonts/Roobert-Regular.woff') format('woff');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      color: #fff;
+      font-family: 'Roobert', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Navigation */
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    .nav a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 20px;
+      opacity: 0.5;
+      transition: opacity 0.2s;
+    }
+
+    .nav a:hover { opacity: 1; }
+    .nav a.disabled { pointer-events: none; opacity: 0.15; }
+
+    .nav .title {
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.6;
+    }
+
+    /* Experiment box */
+    .box {
+      width: 500px;
+      height: 500px;
+      border: 0.5px solid #fff;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Now Playing content */
+    .now-playing {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 60px 40px 40px;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+
+    .now-playing.visible {
+      opacity: 1;
+    }
+
+    /* Album art */
+    .album-art {
+      width: 280px;
+      height: 280px;
+      background: rgba(255, 255, 255, 0.04);
+      margin-bottom: 32px;
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .album-art img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+      opacity: 0;
+      transition: opacity 0.5s ease;
+    }
+
+    .album-art img.loaded {
+      opacity: 1;
+    }
+
+    /* Track info */
+    .track-info {
+      text-align: center;
+      max-width: 380px;
+      width: 100%;
+    }
+
+    .track-name {
+      font-size: 20px;
+      letter-spacing: -0.01em;
+      line-height: 1.3;
+      color: #fff;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 380px;
+      margin-bottom: 6px;
+    }
+
+    .artist-name {
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      color: rgba(255, 255, 255, 0.5);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 380px;
+    }
+
+    /* "Now listening" indicator row */
+    .listening-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 16px;
+      opacity: 0;
+      transition: opacity 0.4s ease;
+    }
+
+    .listening-row.active {
+      opacity: 1;
+    }
+
+    .listening-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #1DB954;
+      flex-shrink: 0;
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    .listening-label {
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      color: rgba(255, 255, 255, 0.4);
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(0.75); }
+    }
+
+    /* Loading / empty state */
+    .empty-state {
+      font-size: 13px;
+      letter-spacing: 0.03em;
+      color: rgba(255, 255, 255, 0.3);
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      transition: opacity 0.4s ease;
+    }
+
+    .empty-state.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+
+  <nav class="nav">
+    <a href="/experiments/scratch-my-back/">&#8592;</a>
+    <span class="title">Now Playing</span>
+    <a href="/experiments/" class="disabled">&#8594;</a>
+  </nav>
+
+  <div class="box">
+    <span class="empty-state">Loading...</span>
+
+    <div class="now-playing" id="nowPlaying">
+      <div class="album-art" id="albumArt">
+        <img id="albumImg" alt="Album art">
+      </div>
+      <div class="track-info">
+        <div class="track-name" id="trackName"></div>
+        <div class="artist-name" id="artistName"></div>
+        <div class="listening-row" id="listeningRow">
+          <span class="listening-dot"></span>
+          <span class="listening-label">Now listening</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ─── Configuration ────────────────────────────────────────────
+    // Set USE_MOCK to false and point API_ENDPOINT at your backend
+    // once you have the Spotify proxy set up.
+    const USE_MOCK = true;
+    const API_ENDPOINT = '/api/now-playing';
+    const POLL_INTERVAL = 30000; // 30 seconds between refreshes
+
+    // Mock data for previewing the design
+    const MOCK_TRACKS = [
+      {
+        is_playing: true,
+        track: {
+          name: 'Skinny Love',
+          artist: 'Bon Iver',
+          album_art: 'https://i.scdn.co/image/ab67616d0000b273bf7c317a63c4f128b8823406',
+          type: 'track',
+        },
+      },
+      {
+        is_playing: false,
+        track: {
+          name: 'Holocene',
+          artist: 'Bon Iver',
+          album_art: 'https://i.scdn.co/image/ab67616d0000b2734b6b1547455bbecb9f6bba64',
+          type: 'track',
+        },
+      },
+      {
+        is_playing: true,
+        track: {
+          name: 'Hey, Ma',
+          artist: 'Bon Iver',
+          album_art: 'https://i.scdn.co/image/ab67616d0000b2735cc90d375ab1e4423615654c',
+          type: 'track',
+        },
+      },
+    ];
+    let mockIndex = 0;
+
+    // ─── DOM references ──────────────────────────────────────────
+    const nowPlayingEl = document.getElementById('nowPlaying');
+    const albumImg = document.getElementById('albumImg');
+    const trackNameEl = document.getElementById('trackName');
+    const artistNameEl = document.getElementById('artistName');
+    const listeningRow = document.getElementById('listeningRow');
+    const emptyState = document.querySelector('.empty-state');
+
+    // ─── State ───────────────────────────────────────────────────
+    let currentTrackName = null;
+    let pollTimer = null;
+
+    // ─── Fetch and render ────────────────────────────────────────
+
+    async function fetchNowPlaying() {
+      // In mock mode, cycle through example tracks
+      if (USE_MOCK) {
+        const data = MOCK_TRACKS[mockIndex];
+        mockIndex = (mockIndex + 1) % MOCK_TRACKS.length;
+        renderTrack(data);
+        return;
+      }
+
+      try {
+        const res = await fetch(API_ENDPOINT);
+        if (!res.ok) throw new Error(`API returned ${res.status}`);
+        const data = await res.json();
+        renderTrack(data);
+      } catch (err) {
+        console.warn('Failed to fetch now playing data:', err);
+      }
+    }
+
+    function renderTrack(data) {
+      const track = data.track;
+
+      // If no track data at all, show empty state
+      if (!track) {
+        emptyState.textContent = 'Nothing played recently';
+        emptyState.classList.remove('hidden');
+        nowPlayingEl.classList.remove('visible');
+        return;
+      }
+
+      // Filter out non-music (podcasts, audiobooks)
+      if (track.type && track.type !== 'track') {
+        emptyState.textContent = 'Nothing played recently';
+        emptyState.classList.remove('hidden');
+        nowPlayingEl.classList.remove('visible');
+        return;
+      }
+
+      // Hide empty state, show the player
+      emptyState.classList.add('hidden');
+
+      // Update track info
+      trackNameEl.textContent = track.name;
+      artistNameEl.textContent = track.artist;
+
+      // Update album art — only swap if it's a different image
+      if (track.album_art && track.album_art !== albumImg.src) {
+        albumImg.classList.remove('loaded');
+        albumImg.onload = () => albumImg.classList.add('loaded');
+        albumImg.onerror = () => albumImg.classList.remove('loaded');
+        albumImg.src = track.album_art;
+      }
+
+      // "Now listening" indicator
+      if (data.is_playing) {
+        listeningRow.classList.add('active');
+      } else {
+        listeningRow.classList.remove('active');
+      }
+
+      // Fade in the whole display
+      nowPlayingEl.classList.add('visible');
+
+      currentTrackName = track.name;
+    }
+
+    // ─── Polling ─────────────────────────────────────────────────
+
+    function startPolling() {
+      // Fetch immediately on load
+      fetchNowPlaying();
+
+      // In mock mode, cycle tracks slower so you can see transitions
+      const interval = USE_MOCK ? 5000 : POLL_INTERVAL;
+      pollTimer = setInterval(fetchNowPlaying, interval);
+    }
+
+    // Clean up if the page is hidden (save API calls)
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      } else {
+        fetchNowPlaying();
+        const interval = USE_MOCK ? 5000 : POLL_INTERVAL;
+        pollTimer = setInterval(fetchNowPlaying, interval);
+      }
+    });
+
+    // ─── Start ───────────────────────────────────────────────────
+    startPolling();
+  </script>
+</body>
+</html>

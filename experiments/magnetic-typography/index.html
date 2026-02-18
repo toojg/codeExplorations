@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Magnetic Typography</title>
+  <style>
+    @font-face {
+      font-family: 'Roobert';
+      src: url('../../assets/fonts/Roobert-Regular.woff2') format('woff2'),
+           url('../../assets/fonts/Roobert-Regular.woff') format('woff');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      color: #fff;
+      font-family: 'Roobert', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Navigation */
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    .nav a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 20px;
+      opacity: 0.5;
+      transition: opacity 0.2s;
+    }
+
+    .nav a:hover { opacity: 1; }
+    .nav a.disabled { pointer-events: none; opacity: 0.15; }
+
+    .nav .title {
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.6;
+    }
+
+    /* Experiment box */
+    .box {
+      width: 500px;
+      height: 500px;
+      border: 0.5px solid #fff;
+      position: relative;
+      overflow: hidden;
+      cursor: default;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+
+  <nav class="nav">
+    <a href="/experiments/flock-of-cursors/">&#8592;</a>
+    <span class="title">Magnetic Typography</span>
+    <a href="/experiments/photogrammetry-self-portrait/">&#8594;</a>
+  </nav>
+
+  <div class="box">
+    <canvas id="canvas" width="500" height="500"></canvas>
+  </div>
+
+  <script>
+    // ─── Configuration ────────────────────────────────────────────
+    const BOX_SIZE = 500;
+    const PHRASE = 'DESIGN IS MY PASSION';
+    const FONT_SIZE = 56;
+    const LINE_HEIGHT = 66;
+
+    // Physics
+    const SPRING_K = 0.025;          // How strongly letters pull back home
+    const DAMPING = 0.88;            // Velocity friction per frame (lower = more drag)
+    const REPULSE_RADIUS = 150;      // How close cursor must be to push letters
+    const REPULSE_STRENGTH = 12000;  // How hard letters scatter (large = far)
+    const MAX_VEL = 18;              // Cap velocity so things don't fly off
+
+    // ─── State ────────────────────────────────────────────────────
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const box = document.querySelector('.box');
+
+    let mouseInBox = false;
+    let mouseX = -9999;
+    let mouseY = -9999;
+    let letters = [];
+
+    // ─── Letter class ─────────────────────────────────────────────
+    class Letter {
+      constructor(char, homeX, homeY) {
+        this.char = char;
+        this.homeX = homeX;
+        this.homeY = homeY;
+
+        // Start at home
+        this.x = homeX;
+        this.y = homeY;
+        this.vx = 0;
+        this.vy = 0;
+
+        // Rotation (radians) — tilts when pushed
+        this.rotation = 0;
+        this.rotVel = 0;
+      }
+
+      update() {
+        // ── Spring force: pull back to home position ──
+        const dx = this.homeX - this.x;
+        const dy = this.homeY - this.y;
+        let fx = dx * SPRING_K;
+        let fy = dy * SPRING_K;
+
+        // ── Repulsion from cursor ──
+        if (mouseInBox) {
+          const mx = this.x - mouseX;
+          const my = this.y - mouseY;
+          const dist = Math.sqrt(mx * mx + my * my);
+
+          if (dist < REPULSE_RADIUS && dist > 1) {
+            // Inverse-square falloff for punchy, magnetic feel
+            const force = REPULSE_STRENGTH / (dist * dist);
+            fx += (mx / dist) * force;
+            fy += (my / dist) * force;
+
+            // Torque: letters spin a bit based on which side the force hits
+            this.rotVel += (mx / dist) * force * 0.0008;
+          }
+        }
+
+        // Integrate
+        this.vx += fx;
+        this.vy += fy;
+
+        // Damping
+        this.vx *= DAMPING;
+        this.vy *= DAMPING;
+
+        // Clamp velocity
+        const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+        if (speed > MAX_VEL) {
+          this.vx = (this.vx / speed) * MAX_VEL;
+          this.vy = (this.vy / speed) * MAX_VEL;
+        }
+
+        this.x += this.vx;
+        this.y += this.vy;
+
+        // ── Rotation physics ──
+        // Spring rotation back to 0
+        this.rotVel -= this.rotation * 0.06;
+        this.rotVel *= 0.9;
+        this.rotation += this.rotVel;
+
+        // Soft bounds: keep letters loosely inside the box
+        const margin = 10;
+        if (this.x < margin) { this.x = margin; this.vx *= -0.4; }
+        if (this.x > BOX_SIZE - margin) { this.x = BOX_SIZE - margin; this.vx *= -0.4; }
+        if (this.y < margin) { this.y = margin; this.vy *= -0.4; }
+        if (this.y > BOX_SIZE - margin) { this.y = BOX_SIZE - margin; this.vy *= -0.4; }
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.rotation);
+        ctx.fillStyle = '#fff';
+        ctx.font = `${FONT_SIZE}px 'Roobert', sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(this.char, 0, 0);
+        ctx.restore();
+      }
+    }
+
+    // ─── Layout: compute home positions ───────────────────────────
+    // Break the phrase into lines that fit within the box, then center everything.
+    function computeHomePositions() {
+      ctx.font = `${FONT_SIZE}px 'Roobert', sans-serif`;
+
+      const words = PHRASE.split(' ');
+      const lines = [];
+      let currentLine = '';
+
+      // Word-wrap into lines
+      const maxWidth = BOX_SIZE - 60; // padding
+      for (const word of words) {
+        const test = currentLine ? currentLine + ' ' + word : word;
+        const width = ctx.measureText(test).width;
+        if (width > maxWidth && currentLine) {
+          lines.push(currentLine);
+          currentLine = word;
+        } else {
+          currentLine = test;
+        }
+      }
+      if (currentLine) lines.push(currentLine);
+
+      // Total block height
+      const totalHeight = lines.length * LINE_HEIGHT;
+      const startY = (BOX_SIZE - totalHeight) / 2 + LINE_HEIGHT / 2;
+
+      // Create letter objects
+      letters = [];
+      for (let l = 0; l < lines.length; l++) {
+        const line = lines[l];
+        const lineWidth = ctx.measureText(line).width;
+        let cursorX = (BOX_SIZE - lineWidth) / 2;
+        const y = startY + l * LINE_HEIGHT;
+
+        for (let i = 0; i < line.length; i++) {
+          const char = line[i];
+          const charWidth = ctx.measureText(char).width;
+          const x = cursorX + charWidth / 2;
+
+          // Skip spaces — they don't need physics, but we still advance the cursor
+          if (char !== ' ') {
+            letters.push(new Letter(char, x, y));
+          }
+
+          cursorX += charWidth;
+        }
+      }
+    }
+
+    // ─── Animation loop ───────────────────────────────────────────
+    function animate() {
+      ctx.clearRect(0, 0, BOX_SIZE, BOX_SIZE);
+
+      for (const letter of letters) {
+        letter.update();
+      }
+      for (const letter of letters) {
+        letter.draw(ctx);
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    // ─── Mouse tracking ──────────────────────────────────────────
+    box.addEventListener('mouseenter', () => { mouseInBox = true; });
+    box.addEventListener('mouseleave', () => {
+      mouseInBox = false;
+      mouseX = -9999;
+      mouseY = -9999;
+    });
+    box.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      mouseX = e.clientX - rect.left;
+      mouseY = e.clientY - rect.top;
+    });
+
+    // ─── Start ────────────────────────────────────────────────────
+    // Wait a tick for the font to load before measuring
+    document.fonts.ready.then(() => {
+      computeHomePositions();
+      animate();
+    });
+  </script>
+</body>
+</html>

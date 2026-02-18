@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Experiments</title>
+  <style>
+    @font-face {
+      font-family: 'Roobert';
+      src: url('../assets/fonts/Roobert-Regular.woff2') format('woff2'),
+           url('../assets/fonts/Roobert-Regular.woff') format('woff');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      color: #fff;
+      font-family: 'Roobert', sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+    }
+
+    .list {
+      text-align: center;
+    }
+
+    h1 {
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      opacity: 0.5;
+      margin-bottom: 32px;
+      font-weight: 400;
+    }
+
+    ul {
+      list-style: none;
+    }
+
+    li + li {
+      margin-top: 16px;
+    }
+
+    a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 18px;
+      opacity: 0.7;
+      transition: opacity 0.2s;
+    }
+
+    a:hover {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div class="list">
+    <h1>Experiments</h1>
+    <ul>
+      <li><a href="flock-of-cursors/">Flock of Cursors</a></li>
+      <li><a href="magnetic-typography/">Magnetic Typography</a></li>
+      <li><a href="photogrammetry-self-portrait/">Photogrammetry Self-Portrait</a></li>
+      <li><a href="scratch-my-back/">Scratch My Back and I'll Scratch Yours</a></li>
+      <li><a href="now-playing/">Now Playing</a></li>
+    </ul>
+  </div>
+</body>
+</html>

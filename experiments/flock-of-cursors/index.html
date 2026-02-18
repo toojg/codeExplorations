@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flock of Cursors</title>
+  <style>
+    @font-face {
+      font-family: 'Roobert';
+      src: url('../../assets/fonts/Roobert-Regular.woff2') format('woff2'),
+           url('../../assets/fonts/Roobert-Regular.woff') format('woff');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #000;
+      color: #fff;
+      font-family: 'Roobert', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Navigation */
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    .nav a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 20px;
+      opacity: 0.5;
+      transition: opacity 0.2s;
+    }
+
+    .nav a:hover { opacity: 1; }
+    .nav a.disabled { pointer-events: none; opacity: 0.15; }
+
+    .nav .title {
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.6;
+    }
+
+    /* Experiment box */
+    .box {
+      width: 500px;
+      height: 500px;
+      border: 0.5px solid #fff;
+      position: relative;
+      overflow: hidden;
+      cursor: default;
+    }
+
+    /* Each cursor boid is drawn via canvas, so no extra DOM elements needed */
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+
+  <nav class="nav">
+    <a href="/experiments/" class="disabled">&#8592;</a>
+    <span class="title">Flock of Cursors</span>
+    <a href="/experiments/magnetic-typography/">&#8594;</a>
+  </nav>
+
+  <div class="box">
+    <canvas id="canvas" width="500" height="500"></canvas>
+  </div>
+
+  <script>
+    // ─── Configuration ────────────────────────────────────────────
+    const NUM_CURSORS = 35;
+    const BOX_SIZE = 500;
+
+    // Boid behaviour weights
+    const COHESION_WEIGHT = 0.003;    // Pull toward flock center
+    const ALIGNMENT_WEIGHT = 0.04;    // Match neighbors' velocity
+    const SEPARATION_WEIGHT = 1.8;    // Push apart when too close
+    const MOUSE_WEIGHT = 0.02;        // Pull toward mouse
+    const SEPARATION_RADIUS = 28;     // Min distance between boids
+    const PERCEPTION_RADIUS = 100;    // How far each boid "sees"
+    const MAX_SPEED = 2.8;
+    const MAX_FORCE = 0.12;
+    const EDGE_MARGIN = 20;           // Soft border to keep boids inside
+    const EDGE_FORCE = 0.3;
+
+    // ─── State ────────────────────────────────────────────────────
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const box = document.querySelector('.box');
+
+    let mouseInBox = false;
+    let mouseX = BOX_SIZE / 2;
+    let mouseY = BOX_SIZE / 2;
+    let boids = [];
+
+    // ─── Vector helpers ───────────────────────────────────────────
+    function vecAdd(a, b) { return { x: a.x + b.x, y: a.y + b.y }; }
+    function vecSub(a, b) { return { x: a.x - b.x, y: a.y - b.y }; }
+    function vecMul(a, s) { return { x: a.x * s, y: a.y * s }; }
+    function vecMag(v) { return Math.sqrt(v.x * v.x + v.y * v.y); }
+    function vecNorm(v) {
+      const m = vecMag(v);
+      return m > 0 ? { x: v.x / m, y: v.y / m } : { x: 0, y: 0 };
+    }
+    function vecLimit(v, max) {
+      const m = vecMag(v);
+      if (m > max) { const s = max / m; return { x: v.x * s, y: v.y * s }; }
+      return v;
+    }
+    function vecDist(a, b) { return vecMag(vecSub(a, b)); }
+
+    // ─── Boid class ───────────────────────────────────────────────
+    class Boid {
+      constructor() {
+        // Random starting position scattered across the box
+        this.pos = {
+          x: 40 + Math.random() * (BOX_SIZE - 80),
+          y: 40 + Math.random() * (BOX_SIZE - 80)
+        };
+        this.vel = { x: 0, y: 0 };
+        this.acc = { x: 0, y: 0 };
+
+        // Personality: slight variation in speed, responsiveness, and size
+        this.maxSpeed = MAX_SPEED * (0.7 + Math.random() * 0.6);   // 70%-130%
+        this.maxForce = MAX_FORCE * (0.7 + Math.random() * 0.6);
+        this.mouseAffinity = MOUSE_WEIGHT * (0.6 + Math.random() * 0.8); // how eagerly it follows
+        this.scale = 0.9 + Math.random() * 0.2; // 90%-110%
+
+        // Smoothed angle for rotation (avoids jitter when nearly still)
+        this.angle = Math.random() * Math.PI * 2;
+      }
+
+      // Apply a steering force (capped by maxForce)
+      applyForce(force) {
+        this.acc = vecAdd(this.acc, vecLimit(force, this.maxForce));
+      }
+
+      // Classic boid: steer toward average position of neighbors
+      cohesion(neighbors) {
+        if (neighbors.length === 0) return { x: 0, y: 0 };
+        let center = { x: 0, y: 0 };
+        for (const n of neighbors) { center = vecAdd(center, n.pos); }
+        center = vecMul(center, 1 / neighbors.length);
+        return vecMul(vecSub(center, this.pos), COHESION_WEIGHT);
+      }
+
+      // Steer to match average velocity of neighbors
+      alignment(neighbors) {
+        if (neighbors.length === 0) return { x: 0, y: 0 };
+        let avg = { x: 0, y: 0 };
+        for (const n of neighbors) { avg = vecAdd(avg, n.vel); }
+        avg = vecMul(avg, 1 / neighbors.length);
+        return vecMul(vecSub(avg, this.vel), ALIGNMENT_WEIGHT);
+      }
+
+      // Push away from boids that are too close
+      separation(neighbors) {
+        let steer = { x: 0, y: 0 };
+        let count = 0;
+        for (const n of neighbors) {
+          const d = vecDist(this.pos, n.pos);
+          if (d < SEPARATION_RADIUS && d > 0) {
+            let diff = vecSub(this.pos, n.pos);
+            diff = vecMul(vecNorm(diff), 1 / d); // weight by closeness
+            steer = vecAdd(steer, diff);
+            count++;
+          }
+        }
+        if (count > 0) steer = vecMul(steer, SEPARATION_WEIGHT);
+        return steer;
+      }
+
+      // Pull toward the user's mouse
+      seekMouse() {
+        const target = { x: mouseX, y: mouseY };
+        const desired = vecSub(target, this.pos);
+        return vecMul(desired, this.mouseAffinity);
+      }
+
+      // Soft boundary: steer away from edges
+      avoidEdges() {
+        let steer = { x: 0, y: 0 };
+        if (this.pos.x < EDGE_MARGIN) steer.x = EDGE_FORCE;
+        if (this.pos.x > BOX_SIZE - EDGE_MARGIN) steer.x = -EDGE_FORCE;
+        if (this.pos.y < EDGE_MARGIN) steer.y = EDGE_FORCE;
+        if (this.pos.y > BOX_SIZE - EDGE_MARGIN) steer.y = -EDGE_FORCE;
+        return steer;
+      }
+
+      update(allBoids) {
+        // Find neighbors within perception radius
+        const neighbors = [];
+        for (const other of allBoids) {
+          if (other === this) continue;
+          if (vecDist(this.pos, other.pos) < PERCEPTION_RADIUS) {
+            neighbors.push(other);
+          }
+        }
+
+        // Apply flocking forces only when mouse is inside the box
+        if (mouseInBox) {
+          this.applyForce(this.cohesion(neighbors));
+          this.applyForce(this.alignment(neighbors));
+          this.applyForce(this.separation(neighbors));
+          this.applyForce(this.seekMouse());
+        }
+
+        // Always keep them in bounds (gentle nudge)
+        this.applyForce(this.avoidEdges());
+
+        // Integrate
+        this.vel = vecAdd(this.vel, this.acc);
+        this.vel = vecLimit(this.vel, this.maxSpeed);
+        this.pos = vecAdd(this.pos, this.vel);
+        this.acc = { x: 0, y: 0 };
+
+        // Clamp hard to box bounds just in case
+        this.pos.x = Math.max(2, Math.min(BOX_SIZE - 2, this.pos.x));
+        this.pos.y = Math.max(2, Math.min(BOX_SIZE - 2, this.pos.y));
+
+        // Apply friction when mouse leaves so they decelerate and "freeze"
+        if (!mouseInBox) {
+          this.vel = vecMul(this.vel, 0.92);
+          // Kill tiny residual motion
+          if (vecMag(this.vel) < 0.05) this.vel = { x: 0, y: 0 };
+        }
+
+        // Smooth rotation toward direction of travel
+        if (vecMag(this.vel) > 0.2) {
+          const targetAngle = Math.atan2(this.vel.y, this.vel.x);
+          // Lerp angle (handling wrap-around)
+          let diff = targetAngle - this.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          this.angle += diff * 0.12;
+        }
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.translate(this.pos.x, this.pos.y);
+        // Rotate so the cursor points in the direction of movement
+        // Default cursor shape points up-left, so offset by -135deg
+        ctx.rotate(this.angle + Math.PI * 0.75);
+        ctx.scale(this.scale, this.scale);
+
+        // Draw the classic pointer cursor shape
+        ctx.beginPath();
+        ctx.moveTo(0, 0);        // tip
+        ctx.lineTo(0, 18);       // left edge down
+        ctx.lineTo(5, 14);       // notch in
+        ctx.lineTo(9, 21);       // pointer finger out
+        ctx.lineTo(12, 19.5);    // pointer finger side
+        ctx.lineTo(8, 13);       // notch back
+        ctx.lineTo(13, 13);      // right wing
+        ctx.closePath();
+
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+
+        ctx.restore();
+      }
+    }
+
+    // ─── Initialization ───────────────────────────────────────────
+    function init() {
+      for (let i = 0; i < NUM_CURSORS; i++) {
+        boids.push(new Boid());
+      }
+    }
+
+    // ─── Animation loop ───────────────────────────────────────────
+    function animate() {
+      ctx.clearRect(0, 0, BOX_SIZE, BOX_SIZE);
+
+      for (const boid of boids) {
+        boid.update(boids);
+      }
+      for (const boid of boids) {
+        boid.draw(ctx);
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    // ─── Mouse tracking ──────────────────────────────────────────
+    box.addEventListener('mouseenter', () => { mouseInBox = true; });
+    box.addEventListener('mouseleave', () => { mouseInBox = false; });
+    box.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      mouseX = e.clientX - rect.left;
+      mouseY = e.clientY - rect.top;
+    });
+
+    // ─── Start ────────────────────────────────────────────────────
+    init();
+    animate();
+  </script>
+</body>
+</html>
